@@ -1,0 +1,32 @@
+name: Update PoE 2 prices
+on:
+  schedule:
+    - cron: '23 * * * *'   # once an hour (poe.ninja updates its overviews about hourly)
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: prices
+  cancel-in-progress: false
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Load last run's cache (for ETags)
+        run: |
+          git fetch --depth=1 origin data && git show origin/data:raw.json > raw.json || echo '{}' > raw.json
+      - name: Fetch poe.ninja
+        run: node fetch.js
+      - name: Publish to the data branch (one commit, replaced each hour)
+        run: |
+          mkdir out && cp prices.json raw.json out/
+          cd out
+          git init -q -b data
+          git add prices.json raw.json
+          git -c user.name="price-bot" -c user.email="price-bot@users.noreply.github.com" commit -q -m "Prices $(date -u +%FT%TZ)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data

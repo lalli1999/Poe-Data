@@ -75,4 +75,15 @@ function norm(league, ex, st) {
   if (db.items.length < 50) throw new Error('too few items, keeping the old file');
   fs.writeFileSync('prices.json', JSON.stringify(db));
   fs.writeFileSync('raw.json', JSON.stringify(raw));
+  // rolling history: carried forward from the last published history.json (no extra poe.ninja requests)
+  let prev = null;
+  if (fs.existsSync('history.prev.json') && fs.statSync('history.prev.json').size > 0) {
+    prev = read('history.prev.json');
+    if (!prev) throw new Error('the previous history.json could not be read; not publishing so the history is not lost');
+  }
+  const hist = require('./history.js').update(prev, db, Date.now());
+  const hs = JSON.stringify(hist);
+  if (hs.length > 8e6) throw new Error('history.json grew too big (' + hs.length + ' bytes)');
+  fs.writeFileSync('history.json', hs);
+  console.log('history', hist.days.length, 'days', hist.days[0], '..', hist.days[hist.days.length - 1], Object.keys(hist.items).length, 'items', hist.hours.length, 'hours', Object.keys(hist.hitems).length, 'hourly items', Math.round(hs.length / 1024), 'KB');
 })().catch(e => { console.error('FAILED:', e.message); process.exit(1); });

@@ -17,16 +17,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Load last run's cache (for ETags)
+      - name: Load last run's cache (for ETags) and price history
         run: |
-          git fetch --depth=1 origin data && git show origin/data:raw.json > raw.json || echo '{}' > raw.json
+          # history.json is carried from run to run (the data branch is replaced each hour)
+          if git fetch --depth=1 origin data; then
+            git show origin/data:raw.json > raw.json || echo '{}' > raw.json
+            git show origin/data:history.json > history.prev.json 2>/dev/null || rm -f history.prev.json
+          else
+            echo '{}' > raw.json
+            code=$(curl -sSL --retry 2 -o history.prev.json -w '%{http_code}' "https://raw.githubusercontent.com/${{ github.repository }}/data/history.json" || echo 000)
+            if [ "$code" = 404 ]; then rm -f history.prev.json; elif [ "$code" != 200 ]; then echo "could not load the previous history ($code): not publishing"; exit 1; fi
+          fi
+          ls -l history.prev.json 2>/dev/null || echo "no previous history: starting a new one"
       - name: Fetch poe.ninja
         run: node fetch.js
       - name: Publish to the data branch (one commit, replaced each hour)
         run: |
-          mkdir out && cp prices.json raw.json out/
+          mkdir out && cp prices.json raw.json history.json out/
           cd out
           git init -q -b data
-          git add prices.json raw.json
+          git add prices.json raw.json history.json
           git -c user.name="price-bot" -c user.email="price-bot@users.noreply.github.com" commit -q -m "Prices $(date -u +%FT%TZ)"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data

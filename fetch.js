@@ -9,14 +9,15 @@ const STT = ['UniqueWeapons','UniqueArmours','UniqueAccessories','UniqueFlasks',
 const read = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const raw = read('raw.json') || {};
 const wait = ms => new Promise(r => setTimeout(r, ms));
-let changed = 0, failed = 0;
+let changed = 0, failed = 0, stopped = false;
 async function ninja(url) {
+  if (stopped) throw new Error('skipped after a 429');
   const h = { 'User-Agent': UA, Accept: 'application/json' };
   const old = raw[url];
   if (old && old.etag) h['If-None-Match'] = old.etag;
   const r = await fetch(url, { headers: h, signal: AbortSignal.timeout(20000) });
   if (r.status === 304 && old) return old.json;
-  if (r.status === 429) throw Object.assign(new Error('rate limited'), { stop: true });
+  if (r.status === 429) { stopped = true; throw new Error('rate limited (429): no more requests this run'); }
   if (!r.ok) throw new Error(url + ' -> ' + r.status);
   const j = await r.json();
   raw[url] = { etag: r.headers.get('etag') || '', json: j };
@@ -65,10 +66,18 @@ function norm(league, ex, st) {
   const lg = await ninja(NINJA + '/leagues');
   const list = Array.isArray(lg) ? lg : (lg && (lg.leagues || lg.economyLeagues)) || [];
   const pick = list.find(x => x && !/hardcore|\bhc\b|ssf|standard|early access/i.test(x.name || x.displayName || '')) || list[0];
-  const league = (pick && (pick.name || pick.id)) || 'Conquerors of Wraeclast';
+  // an empty/odd league list never switches league: keep the one the history already has
+  const prevHist = fs.existsSync('history.prev.json') ? read('history.prev.json') : null;
+  const league = (pick && (pick.name || pick.id)) || (prevHist && typeof prevHist.league === 'string' && prevHist.league) || 'Conquerors of Wraeclast';
   const q = encodeURIComponent(league), ex = [], st = [];
-  for (const t of EXT) { try { ex.push([t, await ninja(`${NINJA}/exchange/current/overview?league=${q}&type=${t}`)]); } catch (e) { failed++; console.log('skip', t, e.message); if (e.stop) break; } await wait(500); }
-  for (const t of STT) { try { st.push([t, await ninja(`${NINJA}/stash/current/item/overview?league=${q}&type=${t}`)]); } catch (e) { failed++; console.log('skip', t, e.message); if (e.stop) break; } await wait(500); }
+  // a category that fails (error, timeout, or skipped after a 429) uses its last good answer, so prices.json never loses a whole category
+  const get = async (arr, t, url) => {
+    try { arr.push([t, await ninja(url)]); }
+    catch (e) { failed++; const old = raw[url] && raw[url].json; console.log('skip', t, e.message, old ? '(using the last good answer)' : ''); if (old) arr.push([t, old]); }
+    if (!stopped) await wait(500);
+  };
+  for (const t of EXT) await get(ex, t, `${NINJA}/exchange/current/overview?league=${q}&type=${t}`);
+  for (const t of STT) await get(st, t, `${NINJA}/stash/current/item/overview?league=${q}&type=${t}`);
   const db = norm(league, ex, st);
   const counts = {}; for (const i of db.items) counts[i.c] = (counts[i.c] || 0) + 1;
   console.log('league', league, 'items', db.items.length, 'changed answers', changed, 'failed', failed, JSON.stringify(counts));
@@ -80,6 +89,16 @@ function norm(league, ex, st) {
   if (fs.existsSync('history.prev.json') && fs.statSync('history.prev.json').size > 0) {
     prev = read('history.prev.json');
     if (!prev) throw new Error('the previous history.json could not be read; not publishing so the history is not lost');
+  }
+  // a league change never deletes the old history: it is kept in archive/ (carried from run to run on the data branch),
+  // and a league seen before (e.g. after a brief hiccup in poe.ninja's league list) gets its own history back
+  const slug = s => String(s).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'league';
+  if (prev && typeof prev.league === 'string' && prev.league && prev.league !== league) {
+    fs.mkdirSync('archive', { recursive: true });
+    fs.writeFileSync(`archive/history-${slug(prev.league)}.json`, JSON.stringify(prev));
+    const back = read(`archive/history-${slug(league)}.json`);
+    console.log('league changed:', prev.league, '->', league, back && back.league === league ? '(restoring its archived history)' : '(new history)');
+    prev = back && back.league === league ? back : null;
   }
   const hist = require('./history.js').update(prev, db, Date.now());
   const hs = JSON.stringify(hist);

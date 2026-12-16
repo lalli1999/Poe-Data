@@ -23,6 +23,8 @@ jobs:
           if git fetch --depth=1 origin data; then
             git show origin/data:raw.json > raw.json || echo '{}' > raw.json
             git show origin/data:history.json > history.prev.json 2>/dev/null || rm -f history.prev.json
+            # histories of earlier leagues (never deleted)
+            git archive origin/data archive 2>/dev/null | tar -x 2>/dev/null || true
           else
             echo '{}' > raw.json
             code=$(curl -sSL --retry 2 -o history.prev.json -w '%{http_code}' "https://raw.githubusercontent.com/${{ github.repository }}/data/history.json" || echo 000)
@@ -34,8 +36,9 @@ jobs:
       - name: Publish to the data branch (one commit, replaced each hour)
         run: |
           mkdir out && cp prices.json raw.json history.json out/
+          if [ -d archive ]; then cp -r archive out/; fi
           cd out
           git init -q -b data
-          git add prices.json raw.json history.json
+          git add -A
           git -c user.name="price-bot" -c user.email="price-bot@users.noreply.github.com" commit -q -m "Prices $(date -u +%FT%TZ)"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data

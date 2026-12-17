@@ -1,0 +1,41 @@
+name: Update Conquerors of Wraeclast castles
+on:
+  schedule:
+    - cron: '1,16,31,46 * * * *'   # every 15 minutes (off the busy :00, and away from the price job at :23)
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: data-branch            # shared with prices.yml: only one job writes the data branch at a time
+  cancel-in-progress: false
+jobs:
+  castles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Load the last published castle files (ETag + history)
+        run: |
+          rc=0; git ls-remote --exit-code --heads origin data >/dev/null || rc=$?
+          if [ "$rc" = 0 ] && git fetch -q --depth=1 origin +refs/heads/data:refs/remotes/origin/data; then
+            git show origin/data:castles.json > castles.prev.json 2>/dev/null || rm -f castles.prev.json
+            git show origin/data:castles-history.json > castles-history.prev.json 2>/dev/null || rm -f castles-history.prev.json
+          elif [ "$rc" = 2 ]; then
+            echo "no data branch yet"
+          else
+            code=$(curl -sSL --retry 2 -o castles-history.prev.json -w '%{http_code}' "https://raw.githubusercontent.com/${{ github.repository }}/data/castles-history.json" || echo 000)
+            if [ "$code" = 404 ]; then rm -f castles-history.prev.json; elif [ "$code" != 200 ]; then echo "could not load the previous castle history ($code): not publishing"; exit 1; fi
+          fi
+          ls -l castles.prev.json castles-history.prev.json 2>/dev/null || echo "no previous castle files: starting a new history"
+      - name: Fetch the castle API (one request)
+        id: fetch
+        run: node castles.js
+      - name: Publish the castle files to the data branch (other files are kept)
+        if: steps.fetch.outputs.changed == 'true'
+        run: |
+          files="castles.json castles-history.json"
+          if [ -d archive ]; then files="$files archive"; fi
+          bash publish.sh "Castles $(date -u +%FT%TZ)" $files

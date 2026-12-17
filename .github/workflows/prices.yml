@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: prices
+  group: data-branch            # shared with castles.yml: only one job writes the data branch at a time
   cancel-in-progress: false
 jobs:
   prices:
@@ -19,7 +19,7 @@ jobs:
           node-version: 20
       - name: Load last run's cache (for ETags) and price history
         run: |
-          # history.json is carried from run to run (the data branch is replaced each hour)
+          # history.json is carried from run to run (the data branch is one commit, replaced each run)
           if git fetch --depth=1 origin data; then
             git show origin/data:raw.json > raw.json || echo '{}' > raw.json
             git show origin/data:history.json > history.prev.json 2>/dev/null || rm -f history.prev.json
@@ -33,12 +33,8 @@ jobs:
           ls -l history.prev.json 2>/dev/null || echo "no previous history: starting a new one"
       - name: Fetch poe.ninja
         run: node fetch.js
-      - name: Publish to the data branch (one commit, replaced each hour)
+      - name: Publish to the data branch (one commit; the castle job's files are kept)
         run: |
-          mkdir out && cp prices.json raw.json history.json out/
-          if [ -d archive ]; then cp -r archive out/; fi
-          cd out
-          git init -q -b data
-          git add -A
-          git -c user.name="price-bot" -c user.email="price-bot@users.noreply.github.com" commit -q -m "Prices $(date -u +%FT%TZ)"
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
+          files="prices.json raw.json history.json"
+          if [ -d archive ]; then files="$files archive"; fi
+          bash publish.sh "Prices $(date -u +%FT%TZ)" $files

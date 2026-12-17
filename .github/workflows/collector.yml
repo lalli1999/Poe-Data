@@ -1,0 +1,83 @@
+name: Data collector (castles every 15 min, prices hourly)
+# One long job does the timing itself (GitHub's `schedule` trigger is best effort and often skips runs for hours):
+# it loops for ~5 h 40 min, then starts the next collector run itself (workflow_dispatch with GITHUB_TOKEN).
+# The schedule below is only a backstop: it starts a collector if none is running or queued (e.g. after a failed hand-over).
+on:
+  schedule:
+    - cron: '7 */2 * * *'          # every 2 hours, backstop only
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Short test run (3 min loop, castles every minute, one price round), then hand over to a normal run'
+        type: boolean
+        default: false
+      chain:
+        description: 'Start the next collector run when this one ends'
+        type: boolean
+        default: true
+      parent_run_id:
+        description: '(set by the collector itself) run that started this one; ignored by the duplicate check'
+        type: string
+        default: ''
+permissions:
+  actions: write                   # list runs (duplicate check) and dispatch the next collector run
+  contents: write                  # publish to the data branch
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      start: ${{ steps.check.outputs.start }}
+    steps:
+      - name: Is another collector already running or queued?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARENT: ${{ inputs.parent_run_id }}
+        run: |
+          others=$(gh api "repos/${{ github.repository }}/actions/workflows/collector.yml/runs?per_page=50" \
+            --jq "[.workflow_runs[] | select(.status != \"completed\") | select(.id != ${{ github.run_id }})
+                   | select((.id | tostring) != \"$PARENT\") | .id] | join(\" \")") || {
+            echo "could not list runs: starting anyway (publish.sh keeps parallel writers safe)"; others=""; }
+          if [ -n "$others" ]; then
+            echo "another collector is already running or queued ($others): not starting a second one"
+            echo "start=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "start=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  collect:
+    needs: guard
+    if: needs.guard.outputs.start == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355             # hard stop at 5 h 55 min; the loop ends after 5 h 40 min (+ at most one round)
+    concurrency:
+      group: collector               # a chained run waits for the previous one to finish; never cancels it
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Collect (castles every 15 min, prices every 60 min)
+        env:
+          LOOP_MINUTES: ${{ inputs.test && '3' || '340' }}
+          CASTLE_EVERY: ${{ inputs.test && '1' || '15' }}
+          PRICE_EVERY: '60'
+        id: loop
+        run: bash collector.sh loop
+      - name: Start the next collector run
+        # only after a loop that ran to its end (a run that breaks early never chains itself in a fast loop;
+        # the 2-hourly backstop schedule restarts collection then)
+        if: ${{ !cancelled() && inputs.chain != false && steps.loop.outputs.loop_done == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for try in 1 2 3; do
+            if gh api -X POST "repos/${{ github.repository }}/actions/workflows/collector.yml/dispatches" \
+                 -f ref='${{ github.ref_name }}' -f 'inputs[parent_run_id]=${{ github.run_id }}'; then
+              echo "next collector run requested (parent ${{ github.run_id }})"; exit 0
+            fi
+            sleep $((try * 10))
+          done
+          echo "::warning::could not start the next collector run; the backstop schedule will start one"

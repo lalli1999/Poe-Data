@@ -2,7 +2,7 @@
 
 Hourly Path of Exile 2 price snapshot for **PoE 2 Helper** (a personal desktop app).
 
-- A GitHub Actions job (`.github/workflows/prices.yml`, script `fetch.js`) fetches poe.ninja's public PoE 2 economy
+- A GitHub Actions job (`.github/workflows/collector.yml`, script `fetch.js`) fetches poe.ninja's public PoE 2 economy
   overviews once an hour, politely (descriptive User-Agent, ETags, sequential requests, timeouts) — so the desktop app
   never calls poe.ninja directly, as poe.ninja's API docs ask of desktop apps.
 - The result is published to the `data` branch as `prices.json` (one commit, replaced every hour).
@@ -14,7 +14,7 @@ Hourly Path of Exile 2 price snapshot for **PoE 2 Helper** (a personal desktop a
 
 ## Conquerors of Wraeclast castle war
 
-A second job (`.github/workflows/castles.yml`, script `castles.js`) records the state of the league's castle war
+The same collector (script `castles.js`) records the state of the league's castle war
 every 15 minutes from **Grinding Gear Games' official, public Conquerors of Wraeclast API**
 (`https://web.poecdn.com/api/endgame-castles/Conquerors%20of%20Wraeclast`, announced at
 [pathofexile2.com/news/13210](https://pathofexile2.com/news/13210)). It makes one request per run with a descriptive
@@ -42,4 +42,33 @@ answer is unchanged, stale, malformed or missing (the last good files stay in pl
 - On a league reset (the war clock jumps back more than 6 hours, or most castle indices change) the old history is
   kept in `archive/castles-history-<league>-<first day>.json` and a new one starts.
 - Both jobs write the same `data` branch: `publish.sh` starts from the current branch and only replaces the job's own
-  files, and both workflows share the concurrency group `data-branch`, so neither wipes the other's files.
+  files, and its push uses `--force-with-lease` (rebuilt and retried if the branch moved), so neither wipes the other's
+  files.
+
+## How collection runs (`collector.yml`, `collector.sh`)
+
+GitHub's `schedule` trigger is best effort and was skipping most runs (a 15-minute cron that never fired in five hours,
+an hourly one that fired twice in a day), so the timing is done by the job itself:
+
+- One collector job loops for about 5 h 40 min (`bash collector.sh loop`): a castle round every 15 minutes and a price
+  round every 60 minutes. Each round runs in a fresh temporary folder with a time limit (3 / 8 min), keeps all of the
+  scripts' politeness (User-Agent, ETags, sequential requests, timeouts, no retries after a 429), and a failed round
+  (network error, bad answer, publish conflict) is logged as a warning and the loop carries on.
+- When the loop has run to its end, the job starts the next collector run itself (`workflow_dispatch` through the REST
+  API with the workflow's own `GITHUB_TOKEN`), so collection is continuous. The new run waits for the old one to
+  finish (concurrency group `collector`, never cancelled). If the new run's first price round would come less than
+  45 minutes after the last published prices, it waits until then.
+- A schedule every 2 hours is only a backstop: its run starts a collector if no other collector run is running or
+  queued (checked through the REST API), and otherwise exits within seconds.
+- `castles.yml` and `prices.yml` are manual-only utilities that run one round (`bash collector.sh castles|prices`).
+- Test: dispatch `collector.yml` with `test: true` (3-minute loop, castles every minute, one price round); it then
+  hands over to a normal run. Locally, `LOOP_MINUTES`, `CASTLE_EVERY`, `PRICE_EVERY` (minutes, decimals allowed) and
+  `COLLECTOR_CASTLES_CMD` / `COLLECTOR_PRICES_CMD` (mock commands) shorten the loop.
+
+**Load and usage policy.** This is a public repository and the work is light: one request of about 22 KB to GGG's
+public castle API every 15 minutes (with `If-None-Match`, usually a few KB or a 304) and one hourly pass over
+poe.ninja's overviews (about 25 sequential requests with ETags) — the same rate as the original cron schedules, just
+run reliably. The runner mostly sleeps between rounds; one job runs at a time. The data is published for a desktop app
+so that the app itself never calls these services. If GitHub ever disables the backstop schedule (GitHub turns off
+scheduled workflows in public repositories after 60 days without activity), dispatch `collector.yml` once by hand to
+restart the chain.

@@ -3,8 +3,8 @@
 #   usage: bash publish.sh "<commit message>" <file or dir>...
 # The branch stays a single orphan commit (replaced each run), but every run starts from the CURRENT
 # origin/data tree and only adds/replaces the paths it is given, so the price job and the castle job
-# never wipe each other's files. Both workflows also share the concurrency group "data-branch"; on top of
-# that the push uses --force-with-lease, and if the branch moved meanwhile the tree is rebuilt (max 3 tries).
+# never wipe each other's files. The push uses --force-with-lease: if the branch moved meanwhile (e.g. a manual
+# run next to the collector), the tree is rebuilt from the new branch and pushed again (max 3 tries).
 # Only git objects are pushed (the remote already has the unchanged blobs), and nothing is pushed if nothing changed.
 set -euo pipefail
 msg="$1"; shift

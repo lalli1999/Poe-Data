@@ -39,8 +39,31 @@ answer is unchanged, stale, malformed or missing (the last good files stay in pl
     to (faction), x, y (block)}`, oldest first, kept for the whole league. A capture is seen when a castle's
     `captured` time or faction changes between runs, so several captures of one castle within 15 minutes show as the
     last one only. The first run seeds one event per owned castle from its current capture (`from: null`).
+- `castle-series.json` — **per-castle time series** for the whole league, columnar and compact, **without account
+  names** (`series.js`):
+  ```
+  {v:1, league, source, updated, first,
+   factions: ["Ezomyte","Maraketh","Karui"],   // faction code = position in this list (new names are appended)
+   flagKeys: ["UnderAttack", ...],             // flag bit b = flagKeys[b] (keys appended as first seen, never reordered)
+   castles: [index...],                        // sorted
+   xy: {index: [block_x, block_y]},
+   t:  [epoch seconds...],                     // GGG's last_update per column, oldest first
+   s:  {index: [relative_strength * 1000 (int) | null, ...]},   // same length as t
+   c:  {index: [commanders | null, ...]},
+   f:  {index: [faction code | null (unowned or unknown), ...]},
+   fl: {index: [flag bitmask (0 = none) | null, ...]}}
+  ```
+  Value of castle `i` at time `t[j]` is `s[i][j]`, `c[i][j]`, ...; `null` = not known for that column. One column per
+  distinct `last_update` (same dedupe as the history). Retention, from the newest column: every column for 7 days,
+  then the newest per UTC hour up to 30 days, then the newest per 6 hours; above 2.5 MB the oldest part is coarsened
+  further (12 h, then daily) and only as a last resort the oldest columns dropped (about 1.4 MB after 30 days and
+  1.7 MB after 90 days of 15-minute data for 99 castles; ~300 KB gzipped). Seeded on 2026-12-17 from the existing
+  history: faction-only columns (s, c, fl = null) at each history snapshot time, rebuilt backwards from the capture
+  events, plus one full column from the previous castles.json; strength, commanders and flags exist from then on.
+  If the previous file cannot be loaded, the job leaves the published one in place (castles.json and the history
+  still update). On a league reset the old file goes to `archive/castle-series-<league>-<first day>.json`.
 - On a league reset (the war clock jumps back more than 6 hours, or most castle indices change) the old history is
-  kept in `archive/castles-history-<league>-<first day>.json` and a new one starts.
+  kept in `archive/castles-history-<league>-<first day>.json` (and `archive/castle-series-...`) and new ones start.
 - Both jobs write the same `data` branch: `publish.sh` starts from the current branch and only replaces the job's own
   files, and its push uses `--force-with-lease` (rebuilt and retried if the branch moved), so neither wipes the other's
   files.

@@ -7,11 +7,16 @@
 // Inputs (all optional, made by the workflow from the current data branch):
 //   castles.prev.json          last published castles.json (for ETag / Last-Modified and the "unchanged" check)
 //   castles-history.prev.json  last published castles-history.json (carried forward; unreadable => not publishing)
-// Outputs: castles.json, castles-history.json, archive/castles-history-*.json (only on a league reset);
+//   castle-series.prev.json    last published castle-series.json (per-castle time series, series.js); if it exists but
+//                              cannot be read, or castle-series.skip exists (could not be downloaded), castle-series.json
+//                              is not written this run (the published one stays) — the other files still are.
+// Outputs: castles.json, castles-history.json, castle-series.json, archive/castles-history-*.json and
+//   archive/castle-series-*.json (only on a league reset);
 //   "changed=true|false" is appended to $GITHUB_OUTPUT.
 // Test hooks: CASTLE_SAMPLE=<file> reads the answer from a file instead of the network; CASTLE_NOW=<ISO> fixes the clock.
 'use strict';
 const fs = require('fs');
+const series = require('./series');
 
 const LEAGUE = process.env.CASTLE_LEAGUE || 'Conquerors of Wraeclast';
 const URL = 'https://web.poecdn.com/api/endgame-castles/' + encodeURIComponent(LEAGUE);
@@ -235,13 +240,42 @@ async function main() {
     fs.writeFileSync(name, JSON.stringify(a));
     console.log('league reset / new map: previous history archived to', name);
   }
+  // per-castle time series: never blocks the other files
+  let ss = null, sInfo = '';
+  try {
+    let prevS = null, skip = fs.existsSync('castle-series.skip');
+    if (!skip && fs.existsSync('castle-series.prev.json') && fs.statSync('castle-series.prev.json').size > 0) {
+      prevS = read('castle-series.prev.json');
+      if (!series.clean(prevS)) { skip = true; console.log('::warning::the previous castle-series.json could not be read: not writing it this run'); }
+    }
+    if (skip) sInfo = ', series skipped';
+    else {
+      const r = series.update(prevS, cur, { league: LEAGUE, source: SOURCE, nowMs: now, reset: !!res.archived,
+        hist: res.hist, prevCastles, prevLastUpdate: prevC && prevC.last_update });
+      if (r.stale) sInfo = ', series stale (kept)';
+      else {
+        if (r.archived && r.archived.t.length) {
+          const a = r.archived, name = `archive/castle-series-${slug(a.league || LEAGUE)}-${String(a.first || iso(a.t[0] * 1000)).slice(0, 10)}.json`;
+          fs.mkdirSync('archive', { recursive: true });
+          fs.writeFileSync(name, JSON.stringify(a));
+          console.log('league reset / new map: previous castle series archived to', name);
+        }
+        ss = series.serialise(r.series);
+        sInfo = `, series ${r.series.t.length} columns${r.seeded ? ` (${r.seeded} seeded)` : ''} ${Math.round(ss.length / 1024)} KB`;
+      }
+    }
+  } catch (e) {
+    ss = null; sInfo = ', series failed';
+    console.log('::warning::castle-series.json not updated this run: ' + e.message);
+  }
   const hs = JSON.stringify(res.hist);
   if (hs.length > 8e6) throw new Error('castles-history.json grew too big (' + hs.length + ' bytes)');
   if (hs.length > 1.5e6) console.log('::warning::castles-history.json is ' + Math.round(hs.length / 1024) + ' KB');
   fs.writeFileSync('castles.json', JSON.stringify(out));
   fs.writeFileSync('castles-history.json', hs);
+  if (ss) fs.writeFileSync('castle-series.json', ss);
   console.log(`castles ${cur.castles.length}, last_update ${cur.last_update}, counts ${JSON.stringify(s.counts)}, ` +
-    `new events ${res.added}, snapshots ${res.hist.snapshots.length}, events ${res.hist.events.length}, history ${Math.round(hs.length / 1024)} KB`);
+    `new events ${res.added}, snapshots ${res.hist.snapshots.length}, events ${res.hist.events.length}, history ${Math.round(hs.length / 1024)} KB${sInfo}`);
   setOutput(true);
 }
 

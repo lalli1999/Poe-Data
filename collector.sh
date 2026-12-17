@@ -44,17 +44,23 @@ castles_round() {
   if [ "$rc" = 0 ]; then
     git show origin/data:castles.json > castles.prev.json 2>/dev/null || rm -f castles.prev.json
     git show origin/data:castles-history.json > castles-history.prev.json 2>/dev/null || rm -f castles-history.prev.json
+    if git cat-file -e origin/data:castle-series.json 2>/dev/null; then
+      git show origin/data:castle-series.json > castle-series.prev.json || { rm -f castle-series.prev.json; touch castle-series.skip; }
+    fi
   elif [ "$rc" = 2 ]; then
     log "castles: no data branch yet"
   else
     rc=0; raw_get castles-history.json castles-history.prev.json || rc=$?
     if [ "$rc" = 1 ]; then log "castles: could not load the previous castle history: not running this round"; return 1; fi
     raw_get castles.json castles.prev.json || true
+    rc=0; raw_get castle-series.json castle-series.prev.json || rc=$?
+    [ "$rc" = 1 ] && touch castle-series.skip   # unknown state: keep the published series, do not start a new one
   fi
   export GITHUB_OUTPUT="$PWD/out.txt"; : > out.txt
   ${COLLECTOR_CASTLES_CMD:-node "$REPO_DIR/castles.js"} || return 1
   if grep -q '^changed=true' out.txt; then
     local files="castles.json castles-history.json"
+    [ -f castle-series.json ] && files="$files castle-series.json"
     [ -d archive ] && files="$files archive"
     bash "$REPO_DIR/publish.sh" "Castles $(date -u +%FT%TZ)" $files || return 1
   else

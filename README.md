@@ -68,6 +68,20 @@ answer is unchanged, stale, malformed or missing (the last good files stay in pl
   files, and its push uses `--force-with-lease` (rebuilt and retried if the branch moved), so neither wipes the other's
   files.
 
+## Drop sources (`drops.json`, on `main`)
+
+Where each priced item drops in PoE 2 1.0, researched by hand from patch notes, poe2db and 1.0 guides (not from
+poe.ninja, whose categories are groupings: Omen of Light is listed under "Ritual" but drops from Abyss). It is a
+static file, edited when the research is corrected; nothing scrapes it. Format, v1:
+
+```
+{"v":1,"asOf":"YYYY-MM-DD","items":{"<name, lowercase letters and digits only>":[source, confidence, type, details, link]}}
+```
+
+confidence is `v` (two sources agree, one from 1.0), `r` (one source or only pre-1.0 sources) or `u` (inference);
+type is mechanic, boss, world, league, craft or vendor. Drop rates are never official. PoE 2 Helper reads this file
+at most every 12 hours and checks every field before using it.
+
 ## How collection runs (`collector.yml`, `collector.sh`)
 
 GitHub's `schedule` trigger is best effort and was skipping most runs (a 15-minute cron that never fired in five hours,
